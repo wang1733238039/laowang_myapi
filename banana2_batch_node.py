@@ -1197,6 +1197,8 @@ class GeminiBatchNode:
                 "aspect_ratio": final_aspect_ratio,
                 "image_size": config["img_size"]
             }
+            if is_easyai_provider:
+                payload["n"] = config["img_n"]
 
             return api_url, headers, payload
 

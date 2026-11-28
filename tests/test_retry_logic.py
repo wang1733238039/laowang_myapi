@@ -203,7 +203,21 @@ class EasyAIAsyncTests(unittest.TestCase):
         self.assertEqual(headers["Authorization"], "Bearer test-key")
         self.assertEqual(headers["x-async"], "true")
         self.assertEqual(payload["data"]["model"], "Nano Banana 2")
+        self.assertEqual(payload["data"]["n"], 1)
         self.assertEqual(len(payload["files"]["image"]), 1)
+
+    def test_generation_only_adds_count_for_easyai_providers(self):
+        task = dict(self.task, images=[])
+        for provider in ("zhifou", "zhiai", "easyai", "comfly"):
+            for count in (1, 2):
+                with self.subTest(provider=provider, count=count):
+                    config = dict(self.config, provider=provider, mode="Text2Img", img_n=count)
+                    url, _, payload = self.node._build_api_request(task, config)
+                    self.assertIn("/v1/images/generations", url)
+                    if provider == "comfly":
+                        self.assertNotIn("n", payload)
+                    else:
+                        self.assertEqual(payload["n"], count)
 
     def test_easyai_submit_response_extracts_task_id(self):
         response_data = {
@@ -409,6 +423,20 @@ class OtherNodeEasyAIAsyncTests(unittest.TestCase):
         self.assertEqual(headers["x-async"], "true")
         self.assertNotIn("async=true", url)
 
+    def test_doubao_sends_count_with_and_without_reference_images(self):
+        node = DoubaoBatchNode()
+        for mode, images in (("Text2Img", []), ("Img2Img", [Image.new("RGB", (2, 2))])):
+            for count in (1, 4):
+                with self.subTest(mode=mode, count=count):
+                    task = dict(self.task, images=images)
+                    config = dict(self.config, mode=mode, n=count)
+                    url, _, payload = node._build_api_request(task, config)
+                    self.assertTrue(url.endswith("/v1/images/generations"))
+                    self.assertEqual(payload["n"], count)
+                    self.assertEqual("image" in payload, bool(images))
+                    if count > 1:
+                        self.assertEqual(payload["sequential_image_generation_options"]["max_images"], count)
+
     def test_doubao_routes_easyai_polling_to_shared_protocol(self):
         node = DoubaoBatchNode()
 
@@ -480,6 +508,37 @@ class OtherNodeEasyAIAsyncTests(unittest.TestCase):
 
         execute.assert_awaited_once_with(task, config)
         self.assertTrue(result["success"])
+
+    def test_model_compare_sends_each_models_count_for_both_modes(self):
+        node = ModelCompareNode()
+        reference = Image.new("RGB", (2, 2), "white")
+
+        async def capture_request(delegate, task, config):
+            url, _, body = delegate._build_api_request(task, config)
+            data = body["data"] if url.endswith("/images/edits") else body
+            self.assertEqual(bool(task["images"]), config["mode"] == "Img2Img")
+            return {"success": True, "response_code": 1, "info": str(data["n"]), "url": url}
+
+        for mode, images in (("Text2Img", []), ("Img2Img", [reference])):
+            with self.subTest(mode=mode), mock.patch.object(
+                node, "_pil_to_tensor", return_value=mock.sentinel.image_tensor
+            ), mock.patch.object(GeminiBatchNode, "_is_empty_tensor", return_value=False), mock.patch.object(
+                DoubaoBatchNode, "_is_empty_tensor", return_value=False
+            ), mock.patch.object(GeminiBatchNode, "_tensor_to_pil", return_value=reference), mock.patch.object(
+                DoubaoBatchNode, "_tensor_to_pil", return_value=reference
+            ), mock.patch.object(
+                GeminiBatchNode, "_execute_single_task_with_retry", autospec=True, side_effect=capture_request
+            ), mock.patch.object(
+                DoubaoBatchNode, "_execute_single_task_with_retry", autospec=True, side_effect=capture_request
+            ):
+                banana, doubao = asyncio.run(node._execute_model_comparison(
+                    {"images": images, "prompt": "Test"},
+                    {"mode": mode, "provider1": "zhifou", "provider2": "zhifou", "img_num1": 2, "n": 4},
+                ))
+                self.assertEqual(banana["info"], "2")
+                self.assertTrue(banana["url"].endswith("/images/edits" if images else "/images/generations"))
+                self.assertEqual(doubao["info"], "4")
+                self.assertTrue(doubao["url"].endswith("/images/generations"))
 
 
 class DoubaoUploadFilenameTests(unittest.TestCase):

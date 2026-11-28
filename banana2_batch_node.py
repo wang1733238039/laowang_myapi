@@ -1153,6 +1153,9 @@ class GeminiBatchNode:
                 "image_size": config["img_size"]
             }
 
+            if is_easyai_provider:
+                data["n"] = config["img_n"]
+
             # 添加图像文件 - 支持多图
             # 存储为列表，稍后在发送时转换为正确的requests格式
             image_files = []
